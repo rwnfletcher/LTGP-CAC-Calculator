@@ -1,4 +1,5 @@
 import math
+import re
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -52,6 +53,44 @@ def traffic_light(value, low_bad, high_good):
         return "🟢"
     return "🟠"
 
+# ---------- Comma-friendly input wrappers ----------
+def _parse_commas_to_float(s: str) -> float:
+    """Parse a string like '4,000,000' or '4 000 000' to float."""
+    if s is None:
+        return 0.0
+    s = s.strip()
+    if s == "":
+        return 0.0
+    # Allow digits, commas, spaces, optional decimal point
+    s = s.replace(",", "").replace(" ", "")
+    # Accept leading currency symbols
+    s = re.sub(r"^[^\d\-\.]+", "", s)
+    try:
+        return float(s)
+    except ValueError:
+        return float("nan")
+
+def _format_commas(n: float, decimals: int = 0) -> str:
+    if n is None or pd.isna(n) or math.isinf(n):
+        return ""
+    if decimals <= 0:
+        return f"{n:,.0f}"
+    else:
+        return f"{n:,.{decimals}f}"
+
+def number_input_commas(label: str, default: float, key: str, help: str = None, decimals: int = 0):
+    """
+    Renders a text_input showing numbers with commas; returns parsed float.
+    """
+    default_str = _format_commas(default, decimals=decimals)
+    s = st.text_input(label, value=default_str, key=key, help=help)
+    val = _parse_commas_to_float(s)
+    # Show a small warning if parse fails
+    if pd.isna(val):
+        st.caption("⚠️ Please enter a valid number (you can include commas).")
+        return 0.0
+    return val
+
 # ---------- UI ----------
 st.title("📈 LTGP & CAC Calculator — B2B Scaling")
 st.caption("For B2B models with a small number of high-value, long-lived customers. Calculates LTGP, CAC, LTGP/CAC, and scaling totals with sensitivity charts.")
@@ -98,12 +137,12 @@ colA, colB, colC = st.columns([1.2, 1.2, 1])
 
 with colA:
     st.markdown("**Revenue & Margin (Per Customer)**")
-    acv = st.number_input(  # Annual revenue per customer
+    acv = number_input_commas(
         "Annual Contract Value (ACV) — revenue per customer / year",
-        min_value=0.0,
-        value=250_000.0,
-        step=10_000.0,
-        format="%,.0f"
+        default=250_000.0,
+        key="acv",
+        help="Annual revenue per customer (before COGS). Use commas, e.g., 250,000.",
+        decimals=0,
     )
     gm_pct = st.number_input(
         "Gross Margin (%)",
@@ -111,15 +150,16 @@ with colA:
         max_value=100.0,
         value=45.0,
         step=0.5,
-        format="%.1f"
+        format="%.1f",
+        help="(Revenue − COGS) ÷ Revenue × 100."
     ) / 100.0
 
-    customers_active = st.number_input(
+    customers_active = number_input_commas(
         "Active customers (for totals)",
-        min_value=0.0,
-        value=8.0,
-        step=1.0,
-        format="%,.0f"
+        default=8.0,
+        key="customers_active",
+        help="How many active B2B customers (e.g., 6–10).",
+        decimals=0,
     )
 
 with colB:
@@ -127,34 +167,35 @@ with colB:
     cac_mode = st.radio("CAC Input", ["Direct CAC per customer", "Derive from spend & acquisitions"], index=0)
 
     if cac_mode == "Direct CAC per customer":
-        cac_per_customer = st.number_input(
+        cac_per_customer = number_input_commas(
             "CAC per customer",
-            min_value=0.0,
-            value=60_000.0,
-            step=1_000.0,
-            format="%,.0f"
+            default=60_000.0,
+            key="cac_per_customer",
+            help="Average cost to acquire one B2B customer.",
+            decimals=0,
         )
         paid_share_pct = st.number_input(
             "Paid share of acquisitions (%)",
             min_value=0.0, max_value=100.0,
             value=70.0,
             step=1.0,
-            format="%.0f"
+            format="%.0f",
+            help="What % of new customers come from paid channels vs organic/referrals."
         )
     else:
-        marketing_spend = st.number_input(
+        marketing_spend = number_input_commas(
             "Marketing spend (period)",
-            min_value=0.0,
-            value=420_000.0,
-            step=10_000.0,
-            format="%,.0f"
+            default=420_000.0,
+            key="marketing_spend",
+            help="Ad + SDR + channel costs in the period.",
+            decimals=0,
         )
-        new_customers = st.number_input(
+        new_customers = number_input_commas(
             "New customers acquired (period)",
-            min_value=0.0,
-            value=7.0,
-            step=1.0,
-            format="%,.0f"
+            default=7.0,
+            key="new_customers",
+            help="How many new customers in the period.",
+            decimals=0,
         )
         cac_per_customer = safe_div(marketing_spend, new_customers)
         paid_share_pct = st.number_input(
@@ -218,7 +259,7 @@ st.markdown("---")
 # ---------- Sensitivity & Charts ----------
 st.subheader("3) Sensitivity")
 
-sens_col1, sens_col2 = st.columns([1.2, 1])
+sens_col1, _ = st.columns([1.2, 1])
 with sens_col1:
     sens_var = st.selectbox(
         "Sweep which variable?",
@@ -227,24 +268,22 @@ with sens_col1:
     )
 
     if sens_var == "Customers":
-        min_v = st.number_input("Min customers", 1.0, value=max(1.0, customers_active - 5), step=1.0, format="%,.0f")
-        max_v = st.number_input("Max customers", min_v, value=max(customers_active + 10, min_v + 1), step=1.0, format="%,.0f")
-        sweep = np.arange(min_v, max_v + 1, 1.0)
+        min_customers = number_input_commas("Min customers", max(1.0, customers_active - 5), key="sens_min_cust", decimals=0)
+        max_customers = number_input_commas("Max customers", max(customers_active + 10, min_customers + 1), key="sens_max_cust", decimals=0)
+        min_v, max_v = int(min_customers), int(max_customers)
+        sweep = np.arange(min_v, max_v + 1, 1)
     elif sens_var == "CAC per Customer":
-        min_v = st.number_input("Min CAC", 0.0, value=max(0.0, cac_per_customer * 0.5), step=1_000.0, format="%,.0f")
-        max_v = st.number_input("Max CAC", min_v, value=max(cac_per_customer * 1.5, min_v + 1_000.0), step=1_000.0, format="%,.0f")
-        sweep = np.linspace(min_v, max_v, 25)
+        min_cac = number_input_commas("Min CAC", max(0.0, cac_per_customer * 0.5), key="sens_min_cac", decimals=0)
+        max_cac = number_input_commas("Max CAC", max(cac_per_customer * 1.5, min_cac + 1_000.0), key="sens_max_cac", decimals=0)
+        sweep = np.linspace(min_cac, max_cac, 25)
     elif sens_var == "ACV":
-        min_v = st.number_input("Min ACV", 0.0, value=max(0.0, acv * 0.5), step=10_000.0, format="%,.0f")
-        max_v = st.number_input("Max ACV", min_v, value=max(acv * 1.5, min_v + 10_000.0), step=10_000.0, format="%,.0f")
-        sweep = np.linspace(min_v, max_v, 25)
+        min_acv = number_input_commas("Min ACV", max(0.0, acv * 0.5), key="sens_min_acv", decimals=0)
+        max_acv = number_input_commas("Max ACV", max(acv * 1.5, min_acv + 10_000.0), key="sens_max_acv", decimals=0)
+        sweep = np.linspace(min_acv, max_acv, 25)
     else:  # Lifetime (years)
-        min_v = st.number_input("Min lifetime (years)", 0.0, value=max(0.0, lifetime_years * 0.5 if not math.isinf(lifetime_years) else 1.0), step=0.5, format="%.1f")
-        max_v = st.number_input("Max lifetime (years)", min_v, value=max((lifetime_years * 1.5 if not math.isinf(lifetime_years) else 10.0), min_v + 0.5), step=0.5, format="%.1f")
-        sweep = np.linspace(min_v, max_v, 25)
-
-with sens_col2:
-    st.write("")
+        min_life = st.number_input("Min lifetime (years)", 0.0, value=(lifetime_years * 0.5 if not math.isinf(lifetime_years) else 1.0), step=0.5, format="%.1f")
+        max_life = st.number_input("Max lifetime (years)", min_life, value=(lifetime_years * 1.5 if not math.isinf(lifetime_years) else 10.0), step=0.5, format="%.1f")
+        sweep = np.linspace(min_life, max_life, 25)
 
 # Compute sensitivity arrays
 ratio_values = []
@@ -303,7 +342,6 @@ st.pyplot(fig2)
 
 # ---------- Detail Table ----------
 st.markdown("---")
-# Detail Table (all values formatted with commas)
 detail = pd.DataFrame(
     {
         "Metric": [
