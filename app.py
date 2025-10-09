@@ -1,8 +1,10 @@
 import math
+import numpy as np
 import pandas as pd
 import streamlit as st
+import matplotlib.pyplot as plt
 
-st.set_page_config(page_title="LTGP & CAC Calculator", page_icon="📈", layout="wide")
+st.set_page_config(page_title="LTGP & CAC Calculator — B2B", page_icon="📈", layout="wide")
 
 # ---------- Helpers ----------
 def safe_div(n, d):
@@ -17,6 +19,11 @@ def months_to_years(months: float) -> float:
     return months / 12.0
 
 def lifetime_from_churn(churn_value: float, period: str) -> float:
+    """
+    churn_value is in % for the chosen period.
+    Monthly churn m% => lifetime (years) ≈ (1 / (m/100)) months / 12.
+    Annual  churn a% => lifetime (years) ≈ 1 / (a/100).
+    """
     rate = churn_value / 100.0
     if rate <= 0:
         return float("inf")
@@ -26,17 +33,13 @@ def lifetime_from_churn(churn_value: float, period: str) -> float:
     else:
         return 1.0 / rate
 
-def payback_orders(cac, aov, gm):
-    gp_per_order = aov * gm
-    return cac / gp_per_order if gp_per_order > 0 else float("nan")
-
 def fmt_money(x, currency="A$"):
-    if pd.isna(x) or math.isinf(x):
+    if x is None or pd.isna(x) or math.isinf(x):
         return "—"
     return f"{currency}{x:,.0f}"
 
 def fmt_num(x, d=2):
-    if pd.isna(x) or math.isinf(x):
+    if x is None or pd.isna(x) or math.isinf(x):
         return "—"
     return f"{x:,.{d}f}"
 
@@ -50,72 +53,138 @@ def traffic_light(value, low_bad, high_good):
     return "🟠"
 
 # ---------- UI ----------
-st.title("📈 LTGP & CAC Calculator — B2B Scaling View")
-st.caption("Estimate Lifetime Gross Profit (LTGP), Customer Acquisition Cost (CAC), and their ratio for scalable B2B models.")
+st.title("📈 LTGP & CAC Calculator — B2B Scaling")
+st.caption("For B2B models with a small number of high-value, long-lived customers. Calculates LTGP, CAC, LTGP/CAC, and scaling totals with sensitivity charts.")
 
 with st.sidebar:
     st.header("⚙️ Settings")
     currency = st.selectbox("Currency", ["A$", "$", "€", "£"], index=0)
-    ratio_target = st.number_input("Target LTGP/CAC ratio", min_value=1.0, value=10.0, step=0.5)
-    st.markdown("---")
 
-    input_mode = st.radio("Revenue Input Mode", ["Period totals (Revenue & COGS)", "Direct margin & AOV"], index=1)
+    # Default target ratio 7:1
+    ratio_target = st.number_input(
+        "Target LTGP/CAC ratio",
+        min_value=1.0,
+        value=7.0,
+        step=0.5,
+        format="%.1f"
+    )
 
     st.markdown("---")
-    lifetime_mode = st.radio("Lifetime Mode", ["Use churn rate", "Enter lifetime (years)"], index=1)
+    st.write("**Lifetime Mode**")
+    lifetime_mode = st.radio("How to set customer lifetime", ["Use churn rate", "Enter lifetime (years)"], index=1)
     churn_period = st.radio("Churn period", ["Monthly", "Annual"], index=1)
     if lifetime_mode == "Use churn rate":
-        churn_pct = st.number_input(f"{churn_period} churn rate (%)", min_value=0.0, value=5.0, step=0.1)
+        churn_pct = st.number_input(
+            f"{churn_period} churn rate (%)",
+            min_value=0.0,
+            value=10.0 if churn_period == "Annual" else 1.0,
+            step=0.1,
+            format="%.1f"
+        )
         lifetime_years = lifetime_from_churn(churn_pct, churn_period)
     else:
-        lifetime_years = st.number_input("Customer lifetime (years)", min_value=0.0, value=8.0, step=0.5)
+        lifetime_years = st.number_input(
+            "Customer lifetime (years)",
+            min_value=0.0,
+            value=7.0,
+            step=0.5,
+            format="%.1f"
+        )
 
 st.subheader("1) Inputs")
 
+# Layout: Revenue & Margin | Acquisition | Notes
 colA, colB, colC = st.columns([1.2, 1.2, 1])
 
 with colA:
-    st.markdown("**Revenue & Margin**")
-    if input_mode == "Period totals (Revenue & COGS)":
-        period_revenue = st.number_input("Revenue for period", min_value=0.0, value=2_000_000.0, step=100_000.0)
-        period_cogs = st.number_input("COGS for period", min_value=0.0, value=1_200_000.0, step=50_000.0)
-        gross_margin_pct = (safe_div((period_revenue - period_cogs), period_revenue) if period_revenue > 0 else float("nan"))
-        aov = safe_div(period_revenue, 100)  # placeholder, can adjust
-        purchase_freq_per_year = st.number_input("Purchase frequency (/yr)", min_value=0.0, value=4.0, step=0.1)
-    else:
-        gross_margin_pct = st.number_input("Gross Margin (%)", min_value=0.0, max_value=100.0, value=45.0, step=0.5) / 100.0
-        aov = st.number_input("Average Order Value (AOV)", min_value=0.0, value=50_000.0, step=1_000.0)
-        purchase_freq_per_year = st.number_input("Purchase frequency (/yr)", min_value=0.0, value=2.0, step=0.1)
+    st.markdown("**Revenue & Margin (Per Customer)**")
+    acv = st.number_input(  # Annual revenue per customer
+        "Annual Contract Value (ACV) — revenue per customer / year",
+        min_value=0.0,
+        value=250_000.0,
+        step=10_000.0,
+        format="%,.0f"
+    )
+    gm_pct = st.number_input(
+        "Gross Margin (%)",
+        min_value=0.0,
+        max_value=100.0,
+        value=45.0,
+        step=0.5,
+        format="%.1f"
+    ) / 100.0
 
-    customers_in_period = st.number_input("Active customers", min_value=0.0, value=100.0, step=10.0)
+    customers_active = st.number_input(
+        "Active customers (for totals)",
+        min_value=0.0,
+        value=8.0,
+        step=1.0,
+        format="%,.0f"
+    )
 
 with colB:
     st.markdown("**Customer Acquisition**")
     cac_mode = st.radio("CAC Input", ["Direct CAC per customer", "Derive from spend & acquisitions"], index=0)
+
     if cac_mode == "Direct CAC per customer":
-        cac_per_customer = st.number_input("CAC per customer", min_value=0.0, value=20_000.0, step=500.0)
-        paid_share_pct = st.number_input("Paid share of acquisitions (%)", min_value=0.0, max_value=100.0, value=70.0, step=1.0)
+        cac_per_customer = st.number_input(
+            "CAC per customer",
+            min_value=0.0,
+            value=60_000.0,
+            step=1_000.0,
+            format="%,.0f"
+        )
+        paid_share_pct = st.number_input(
+            "Paid share of acquisitions (%)",
+            min_value=0.0, max_value=100.0,
+            value=70.0,
+            step=1.0,
+            format="%.0f"
+        )
     else:
-        marketing_spend = st.number_input("Marketing spend (period)", min_value=0.0, value=500_000.0, step=10_000.0)
-        new_customers = st.number_input("New customers acquired", min_value=0.0, value=25.0, step=1.0)
+        marketing_spend = st.number_input(
+            "Marketing spend (period)",
+            min_value=0.0,
+            value=420_000.0,
+            step=10_000.0,
+            format="%,.0f"
+        )
+        new_customers = st.number_input(
+            "New customers acquired (period)",
+            min_value=0.0,
+            value=7.0,
+            step=1.0,
+            format="%,.0f"
+        )
         cac_per_customer = safe_div(marketing_spend, new_customers)
-        paid_share_pct = st.number_input("Paid share of acquisitions (%)", min_value=0.0, max_value=100.0, value=70.0, step=1.0)
+        paid_share_pct = st.number_input(
+            "Paid share of acquisitions (%)",
+            min_value=0.0, max_value=100.0,
+            value=70.0,
+            step=1.0,
+            format="%.0f"
+        )
 
 with colC:
     st.markdown("**Notes (optional)**")
-    notes = st.text_area("Assumptions / Notes", height=130, placeholder="e.g. B2B clients with multi-year contracts, low churn, enterprise-level sales.")
+    notes = st.text_area(
+        "Assumptions / Notes",
+        height=130,
+        placeholder="e.g., Multi-year B2B contracts, low churn; CAC includes SDR + paid media; ACV based on current pricing."
+    )
 
-# ---------- Calculations ----------
-gm = gross_margin_pct
-annual_gp_per_cust = aov * gm * purchase_freq_per_year
-ltgp_per_customer = annual_gp_per_cust * lifetime_years
+# ---------- Calculations (Per Customer) ----------
+annual_gp_per_customer = acv * gm_pct                      # per customer, per year
+ltgp_per_customer = annual_gp_per_customer * lifetime_years
 ltgp_cac_ratio = safe_div(ltgp_per_customer, cac_per_customer)
 cac_ltgp_ratio = safe_div(cac_per_customer, ltgp_per_customer)
-orders_to_payback = payback_orders(cac_per_customer, aov, gm)
 
-# Scaling totals
-total_ltgp = ltgp_per_customer * customers_in_period
-total_cac = cac_per_customer * customers_in_period
+# Payback in YEARS (no orders concept in B2B flow)
+payback_years = safe_div(cac_per_customer, annual_gp_per_customer)
+
+# ---------- Totals (Scaling with Customers) ----------
+total_ltgp = ltgp_per_customer * customers_active
+total_cac = cac_per_customer * customers_active
 total_profit_after_cac = total_ltgp - total_cac
 
 # ---------- Metrics ----------
@@ -123,13 +192,13 @@ k1, k2, k3, k4 = st.columns([1,1,1,1])
 indicator = traffic_light(ltgp_cac_ratio, low_bad=1.0, high_good=ratio_target)
 
 with k1:
-    st.metric("LTGP per Customer", fmt_money(ltgp_per_customer, currency))
+    st.metric("LTGP per Customer", fmt_money(ltgp_per_customer, currency), help="Lifetime Gross Profit from one typical B2B customer.")
 with k2:
-    st.metric("CAC per Customer", fmt_money(cac_per_customer, currency))
+    st.metric("CAC per Customer", fmt_money(cac_per_customer, currency), help="Average cost to acquire one B2B customer.")
 with k3:
-    st.metric(f"LTGP/CAC {indicator}", fmt_num(ltgp_cac_ratio))
+    st.metric(f"LTGP/CAC {indicator}", fmt_num(ltgp_cac_ratio), help=f"Target ≥ {ratio_target:.1f} for strong unit economics.")
 with k4:
-    st.metric("Payback (orders)", fmt_num(orders_to_payback, 1))
+    st.metric("Payback (years)", fmt_num(payback_years, 2), help="Years of gross profit to recover CAC.")
 
 st.markdown("---")
 st.subheader("2) Scaling Totals")
@@ -142,9 +211,176 @@ with colT2:
 with colT3:
     st.metric("Profit After CAC", fmt_money(total_profit_after_cac, currency))
 
-st.caption("These totals scale with customer count — ideal for B2B models with long lifetime and high deal value.")
+st.caption("Totals scale linearly with the number of active customers — useful for headcount and capital planning.")
 
 st.markdown("---")
 
-st.markdown(f"**Target Ratio:** {ratio_target}:1 — aim for 🟢 above this threshold for sustainable scaling.")
-st.markdown("Tip: Test CAC sensitivity to see how margins hold under growth pressure.")
+# ---------- Sensitivity & Charts ----------
+st.subheader("3) Sensitivity")
+
+sens_col1, sens_col2 = st.columns([1.2, 1])
+with sens_col1:
+    sens_var = st.selectbox(
+        "Sweep which variable?",
+        ["Customers", "CAC per Customer", "ACV", "Lifetime (years)"],
+        index=0
+    )
+
+    if sens_var == "Customers":
+        min_v = st.number_input("Min customers", 1.0, value=max(1.0, customers_active - 5), step=1.0, format="%,.0f")
+        max_v = st.number_input("Max customers", min_v, value=max(customers_active + 10, min_v + 1), step=1.0, format="%,.0f")
+        sweep = np.arange(min_v, max_v + 1, 1.0)
+    elif sens_var == "CAC per Customer":
+        min_v = st.number_input("Min CAC", 0.0, value=max(0.0, cac_per_customer * 0.5), step=1_000.0, format="%,.0f")
+        max_v = st.number_input("Max CAC", min_v, value=max(cac_per_customer * 1.5, min_v + 1_000.0), step=1_000.0, format="%,.0f")
+        sweep = np.linspace(min_v, max_v, 25)
+    elif sens_var == "ACV":
+        min_v = st.number_input("Min ACV", 0.0, value=max(0.0, acv * 0.5), step=10_000.0, format="%,.0f")
+        max_v = st.number_input("Max ACV", min_v, value=max(acv * 1.5, min_v + 10_000.0), step=10_000.0, format="%,.0f")
+        sweep = np.linspace(min_v, max_v, 25)
+    else:  # Lifetime (years)
+        min_v = st.number_input("Min lifetime (years)", 0.0, value=max(0.0, lifetime_years * 0.5 if not math.isinf(lifetime_years) else 1.0), step=0.5, format="%.1f")
+        max_v = st.number_input("Max lifetime (years)", min_v, value=max((lifetime_years * 1.5 if not math.isinf(lifetime_years) else 10.0), min_v + 0.5), step=0.5, format="%.1f")
+        sweep = np.linspace(min_v, max_v, 25)
+
+with sens_col2:
+    st.write("")
+
+# Compute sensitivity arrays
+ratio_values = []
+profit_values = []
+x_values = []
+
+for v in sweep:
+    c = customers_active
+    cac = cac_per_customer
+    a = acv
+    life = lifetime_years
+
+    if sens_var == "Customers":
+        c = v
+    elif sens_var == "CAC per Customer":
+        cac = v
+    elif sens_var == "ACV":
+        a = v
+    else:
+        life = v
+
+    annual_gp = a * gm_pct
+    ltgp_cust = annual_gp * life
+    ratio = safe_div(ltgp_cust, cac)
+    total_ltgp_sens = ltgp_cust * c
+    total_cac_sens = cac * c
+    profit = total_ltgp_sens - total_cac_sens
+
+    ratio_values.append(ratio)
+    profit_values.append(profit)
+    x_values.append(v)
+
+# Chart 1: LTGP/CAC vs swept variable
+fig1, ax1 = plt.subplots()
+ax1.plot(x_values, ratio_values)
+ax1.axhline(ratio_target, linestyle="--")
+ax1.set_xlabel(sens_var)
+ax1.set_ylabel("LTGP/CAC")
+ax1.set_title("LTGP/CAC vs " + sens_var)
+st.pyplot(fig1)
+
+# Chart 2: Profit After CAC vs Customers (scaling)
+cust_min = max(1, int(customers_active) - 10)
+cust_max = max(cust_min + 1, int(customers_active) + 40)
+cust_range = np.arange(cust_min, cust_max + 1, 1)
+profit_scale = []
+for n in cust_range:
+    profit_scale.append((annual_gp_per_customer * lifetime_years - cac_per_customer) * n)
+
+fig2, ax2 = plt.subplots()
+ax2.plot(cust_range, profit_scale)
+ax2.set_xlabel("Customers")
+ax2.set_ylabel("Profit After CAC")
+ax2.set_title("Profit After CAC vs Customers")
+st.pyplot(fig2)
+
+# ---------- Detail Table ----------
+st.markdown("---")
+# Detail Table (all values formatted with commas)
+detail = pd.DataFrame(
+    {
+        "Metric": [
+            "Annual Contract Value (ACV)",
+            "Gross Margin (%)",
+            "Annual GP per Customer",
+            "Lifetime (years)",
+            "LTGP per Customer",
+            "CAC per Customer",
+            "LTGP / CAC",
+            "CAC / LTGP",
+            "Payback (years)",
+            "Active Customers (Totals)",
+            "Total LTGP",
+            "Total CAC",
+            "Profit After CAC",
+            "Paid Share of Acquisitions (%)",
+        ],
+        "Value": [
+            fmt_money(acv, currency),
+            fmt_num(gm_pct * 100, 1),
+            fmt_money(annual_gp_per_customer, currency),
+            "∞" if math.isinf(lifetime_years) else fmt_num(lifetime_years, 2),
+            fmt_money(ltgp_per_customer, currency),
+            fmt_money(cac_per_customer, currency),
+            fmt_num(ltgp_cac_ratio, 2),
+            fmt_num(cac_ltgp_ratio, 2),
+            fmt_num(payback_years, 2),
+            fmt_num(customers_active, 0),
+            fmt_money(total_ltgp, currency),
+            fmt_money(total_cac, currency),
+            fmt_money(total_profit_after_cac, currency),
+            fmt_num(paid_share_pct, 0),
+        ],
+        "Notes": [
+            "Revenue per customer per year",
+            "Entered directly",
+            "ACV × GM%",
+            "From churn or entered directly",
+            "Lifetime GP for one customer",
+            "Direct or Spend ÷ New Customers",
+            "Higher is better (target ≥ 7.0)",
+            "Inverse of LTGP/CAC",
+            "CAC ÷ Annual GP",
+            "Used only for totals",
+            "Per-customer LTGP × customers",
+            "Per-customer CAC × customers",
+            "Total LTGP − Total CAC",
+            "Context for blended vs paid CAC",
+        ],
+    }
+)
+st.dataframe(detail, use_container_width=True)
+
+st.download_button(
+    "Download metrics as CSV",
+    data=detail.to_csv(index=False).encode("utf-8"),
+    file_name="b2b_ltgp_cac_metrics.csv",
+    mime="text/csv",
+)
+
+# ---------- Definitions ----------
+st.markdown("---")
+st.subheader("Definitions")
+st.markdown(
+    """
+- **ACV (Annual Contract Value):** Annual **revenue** per B2B customer (pre-COGS).
+- **Gross Margin (GM%):** (Revenue − COGS) ÷ Revenue. Used to convert ACV into annual **gross profit**.
+- **Annual GP per Customer:** ACV × GM%. Gross profit contributed by one customer per year.
+- **Lifetime (years):** Expected duration a typical customer stays. Can be derived from churn.
+- **LTGP (Lifetime Gross Profit):** Annual GP per customer × Lifetime (years).
+- **CAC (Customer Acquisition Cost):** Cost to acquire **one** customer. Either direct, or Marketing Spend ÷ New Customers.
+- **LTGP/CAC:** Core unit-economics ratio. Default target **≥ 7:1**; higher is better.
+- **Payback (years):** CAC ÷ Annual GP per customer. Time to recover CAC via gross profit.
+- **Paid Share of Acquisitions (%):** Portion of new customers coming from paid channels (vs. organic/referrals).
+- **Totals:** Per-customer values scaled by the count of **active customers**.
+"""
+)
+
+st.caption("Sensitivity charts help you see which lever (Customers, CAC, ACV, Lifetime) moves the LTGP/CAC ratio and total profit the most.")
